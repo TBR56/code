@@ -1,0 +1,100 @@
+Se detectó el uso de delegatecall dentro del contrato DAIMOONWELL.sol en la línea ~456. Esta llamada ejecuta código de otro contrato dentro del contexto del contrato actual, lo que significa que puede modificar su almacenamiento, usar su msg.sender y su msg.value.
+
+Esto representa un riesgo crítico si el destino (callee) o los datos (data) pueden ser controlados parcial o totalmente por un atacante. Sin validaciones o patrones seguros de proxy, el resultado podría ser la colisión de storage, la modificación de variables críticas (como owner o balances), o la pérdida total de control del contrato.
+
+Evidencia
+(bool success, bytes memory returnData) = callee.delegatecall(data);
+assembly {
+if eq(success, 0) {
+revert(add(returnData, 0x20), returndatasize())
+}
+}
+return returnData;
+
+Impacto
+
+Posible sobrescritura de variables críticas en el storage del contrato.
+
+Potencial takeover (toma de control) completo del contrato.
+
+Pérdida de fondos o integridad si la llamada modifica balances o roles administrativos.
+
+SWC asociado: SWC-112 — Delegatecall to Untrusted Callee.
+
+Pasos para reproducir (PoC conceptual - ejecutar solo en entorno local/testnet)
+
+Desplegar el contrato vulnerable (DAIMOONWELL.sol) en red local (Anvil/Hardhat/Foundry).
+
+Desplegar un contrato malicioso (Evil.sol) con una función que haga sstore para sobrescribir variables del storage (por ejemplo, owner).
+
+Llamar a la función vulnerable pasando Evil como callee y el data correspondiente.
+
+Verificar que la variable objetivo (ej. owner) cambió a la dirección atacante.
+Nota: realizar pruebas únicamente en entorno controlado; no ejecutar exploits en mainnet.
+
+Causa raíz
+Uso de delegatecall sin: validar la dirección destino (callee); restringir el acceso a funciones críticas; asegurar compatibilidad de layout entre contratos. Delegatecall ejecuta código externo sobre el storage del contrato llamante; sin restricciones, esto es explotable.
+
+Mitigación recomendada
+
+Validar la dirección de destino antes de usar delegatecall:
+require(approvedCallees[callee], "Callee not approved");
+
+Restringir el acceso a la función (ej. onlyOwner):
+modifier onlyOwner() { require(msg.sender == owner, "only owner"); _; }
+
+Implementar un patrón proxy seguro (EIP-1967 / UUPS / Transparent) usando librerías auditadas (OpenZeppelin) y asegurar que solo el admin/multisig pueda actualizar la implementación.
+
+Verificar y documentar el layout de storage para evitar colisiones.
+
+Añadir tests automatizados que fallen si aparece un delegatecall sin restricciones, y crear CI rule que lo detecte.
+
+Código corregido (ejemplo simplificado)
+modifier onlyOwner() { require(msg.sender == owner, "only owner"); _; }
+
+function execDelegate(address callee, bytes calldata data) external onlyOwner returns (bytes memory) {
+require(approvedCallees[callee], "callee not approved");
+(bool success, bytes memory returnData) = callee.delegatecall(data);
+if (!success) {
+assembly { revert(add(returnData, 0x20), returndatasize()) }
+}
+return returnData;
+}
+
+Tests sugeridos (unit / fuzz / CI)
+
+Unit tests:
+
+Llamada a exec desde cuenta no autorizada — debe revertir.
+
+Intento de takeover local con Evil — debe fallar si existe whitelist/protección.
+
+Fuzz tests:
+
+Inputs arbitrarios para data desde direcciones no aprobadas — asegurar que no alteren storage.
+
+Upgrade tests (si proxy):
+
+Validar invariantes (owner, balances) tras un upgrade.
+
+CI rule:
+
+Fallar build si hay delegatecall en función pública sin onlyOwner ni comprobación de approvedCallees.
+
+Remediación propuesta y tiempo estimado
+
+Parche temporal (inmediato): desactivar la función o añadir onlyOwner — horas.
+
+Solución robusta: migrar a patrón proxy auditado, aplicar whitelist + tests + revisión del storage layout — 1 a 3 días (dependiendo de complejidad).
+
+Referencias
+
+SWC-112 — Delegatecall to Untrusted Callee (SWC Registry)
+
+OpenZeppelin — Upgradeable Contracts / Proxy patterns
+
+Notas adicionales
+
+Este hallazgo es reproducible en entornos de prueba y requiere atención inmediata si la función es accesible públicamente.
+
+La severidad puede elevarse a crítica si callee es totalmente controlable por usuarios externos.
